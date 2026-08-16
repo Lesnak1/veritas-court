@@ -1,0 +1,133 @@
+import json
+import pytest
+
+
+def test_veritas_court_full_ruling_and_settlement(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    """
+    Test complete lifecycle of VeritasCourt:
+    1. Alice (Plaintiff) files dispute against Bob (Defendant) regarding failed API SLA delivery.
+       Alice deposits 51 GEN (50 GEN disputed escrow + 1 GEN arbitration fee).
+    2. Bob submits counter-evidence.
+    3. GenLayer validators fetch live evidence from both URLs, analyze contract breach claims,
+       reach consensus on PLAINTIFF_WINS (100% damages, 0% to defendant),
+       and deterministically transfer 50 GEN escrow to Alice.
+    """
+    contract = direct_deploy("contracts/veritas_court.py")
+
+    # Step 1: Alice files dispute with 51 GEN deposit
+    total_val = 51 * 10**18
+    direct_vm.sender = direct_alice
+    direct_vm.value = total_val
+
+    disp_id = contract.file_dispute(
+        str(direct_bob),
+        "SLA Violation: Contractor promised 99.9% API uptime with sub-50ms latency. Actual uptime was 88% with multiple outages.",
+        "https://api.statuspage.io/v1/reports/sla-audit-alice.json",
+    )
+    assert disp_id == 0
+
+    d_init = contract.get_dispute(disp_id)
+    assert d_init["plaintiff"].lower() == str(direct_alice).lower()
+    assert d_init["defendant"].lower() == str(direct_bob).lower()
+    assert d_init["escrow_amount"] == str(50 * 10**18)
+    assert d_init["arbitration_fee"] == str(1 * 10**18)
+    assert d_init["status"] == "OPEN"
+
+    # Step 2: Bob submits counter-evidence
+    direct_vm.sender = direct_bob
+    direct_vm.value = 0
+    contract.submit_defense_evidence(
+        disp_id,
+        "https://api.statuspage.io/v1/reports/sla-counter-bob.json",
+    )
+
+    # Step 3: Mock live web evidence and multi-validator jury consensus
+    direct_vm.mock_web(
+        r".*sla-audit-alice\.json.*",
+        {
+            "status": 200,
+            "body": json.dumps({
+                "measured_uptime_pct": 87.4,
+                "p99_latency_ms": 320,
+                "total_outage_hours": 18.2,
+            }),
+        },
+    )
+
+    direct_vm.mock_web(
+        r".*sla-counter-bob\.json.*",
+        {
+            "status": 200,
+            "body": json.dumps({
+                "note": "Outage was upstream cloud outage, not code issue.",
+            }),
+        },
+    )
+
+    direct_vm.mock_llm(
+        r".*VeritasCourt Decentralized Arbitrator.*",
+        json.dumps({
+            "verdict": "PLAINTIFF_WINS",
+            "damages_pct_to_plaintiff": 100,
+            "rationale": "Clear objective breach of SLA uptime terms (87.4% vs required 99.9%). Upstream dependency failure does not excuse contractual guarantee.",
+        }),
+    )
+
+    # Step 4: Adjudicate dispute
+    direct_vm.sender = direct_alice
+    contract.adjudicate_dispute(disp_id)
+
+    # Step 5: Verify settlement
+    d_after = contract.get_dispute(disp_id)
+    assert d_after["status"] == "SETTLED"
+    assert d_after["verdict"] == "PLAINTIFF_WINS"
+    assert d_after["damages_pct_to_plaintiff"] == 100
+    assert "Clear objective breach of SLA" in d_after["ruling_rationale"]
+
+
+def test_split_equal_ruling(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    """Test mutual fault resulting in 50/50 split settlement."""
+    contract = direct_deploy("contracts/veritas_court.py")
+
+    direct_vm.sender = direct_alice
+    direct_vm.value = 21 * 10**18  # 20 GEN escrow + 1 GEN fee
+    disp_id = contract.file_dispute(
+        str(direct_bob),
+        "Scope dispute on frontend design deliverable.",
+        "https://example.com/alice-claim",
+    )
+
+    direct_vm.mock_web(r".*", {"status": 200, "body": "Partial delivery."})
+    direct_vm.mock_llm(
+        r".*",
+        json.dumps({
+            "verdict": "SPLIT_EQUAL",
+            "damages_pct_to_plaintiff": 50,
+            "rationale": "Both parties contributed to ambiguity in specifications. 50/50 restitution ordered.",
+        }),
+    )
+
+    contract.adjudicate_dispute(disp_id)
+    d = contract.get_dispute(disp_id)
+    assert d["status"] == "SETTLED"
+    assert d["verdict"] == "SPLIT_EQUAL"
+    assert d["damages_pct_to_plaintiff"] == 50
+
+
+def test_insufficient_fee_revert(direct_vm, direct_deploy, direct_alice, direct_bob):
+    """Test that filing without minimum arbitration fee reverts immediately."""
+    contract = direct_deploy("contracts/veritas_court.py")
+
+    direct_vm.sender = direct_alice
+    direct_vm.value = int(0.5 * 10**18)  # Less than 1 GEN min fee
+
+    with direct_vm.expect_revert("Deposit must cover both the disputed amount and minimum arbitration fee (1 GEN)."):
+        contract.file_dispute(
+            str(direct_bob),
+            "Test dispute",
+            "https://evidence.com",
+        )
