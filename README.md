@@ -9,19 +9,34 @@
 
 ---
 
-## 🎯 The Problem & Value Proposition
+## 🎯 The Problem & GenLayer Value Proposition
 
 Traditional smart contracts are fundamentally incapable of adjudicating subjective disputes (e.g. *"Did the freelance developer deliver according to spec?"*, *"Was the API SLA breached?"*, *"Did the real-world event meet resolution criteria?"*).
 
-Existing solutions rely on human token-voting juries (e.g. Kleros, UMA), which suffer from:
-- Slow multi-week voting cycles
-- High voter coordination costs & low participation
-- Susceptibility to 51% stake bribing
+Existing solutions rely on human token-voting juries (e.g. Kleros, UMA), which suffer from slow multi-week voting cycles, high voter coordination costs, low participation, and susceptibility to 51% stake bribing.
 
 **VeritasCourt solves this natively with GenLayer's Optimistic Democracy**:
 1. **Bilateral Evidence Grounding (`gl.nondet.web.get`)**: Validators independently retrieve plaintiff and defendant evidence from live web endpoints, IPFS hashes, and SLA audit logs.
-2. **Neural Consensus Jury (`gl.vm.run_nondet_unsafe`)**: Validators evaluate claims against contractual terms under the **Equivalence Principle** (strict verdict matching and ±6% damages tolerance).
-3. **Deterministic Financial Settlement (`emit_transfer`)**: Funds are immediately distributed to the prevailing party on finality according to the agreed damages percentage.
+2. **Neural Consensus Jury (`gl.vm.run_nondet_unsafe`)**: Validators evaluate claims against contractual terms under the **Equivalence Principle** with strict categorical consensus and exact payout preservation.
+3. **Deterministic Financial Settlement (`emit_transfer`)**: Funds are immediately distributed to the prevailing party on finality according to exact, mathematically bound damages percentages.
+
+---
+
+## 🏛️ Exact Payout Preservation & Verdict Binding
+
+To eliminate on-chain financial discrepancies or numeric drift between leader and validator executions, VeritasCourt enforces **Strict Verdict-to-Damages Binding**:
+
+| Verdict Category | Plaintiff Damages % | Defendant Share % | Payout Execution Rule |
+|---|---|---|---|
+| **`PLAINTIFF_WINS`** | **`100%`** | **`0%`** | Exact 100% escrow transferred to Plaintiff |
+| **`DEFENDANT_WINS`** | **`0%`** | **`100%`** | Exact 100% escrow transferred to Defendant |
+| **`SPLIT_EQUAL`** | **`50%`** | **`50%`** | Exact 50/50 pro-rata split (`escrow // 2`) |
+| **`DISMISSED`** | **`0%`** | **`0%`** | Dispute dismissed; escrow refunded to Plaintiff |
+
+### Key Consensus Guarantees:
+- **Zero Financial Discrepancy**: Validators must agree on the exact categorical verdict (`lead_verdict == val_verdict`).
+- **Deterministic Damages Derivation**: The contract deterministically derives the damages percentage directly from the agreed verdict tier, ensuring 100% financial equivalence regardless of which validator serves as leader.
+- **Claim Finality**: Disputes transition permanently to `is_finalized = True` upon settlement, preventing double adjudication or fund extraction attacks.
 
 ---
 
@@ -42,29 +57,60 @@ sequenceDiagram
     rect rgb(15, 23, 42)
         Note over Court,Validators: Non-Deterministic Multi-Validator Jury Consensus
         Validators->>Web: Fetch plaintiff & defendant evidence via gl.nondet.web.get
-        Validators->>Validators: gl.nondet.exec_prompt(Evaluate breach & damages)
-        Validators->>Validators: Equivalence Principle Check (Verdict Match & ±6% damages tolerance)
+        Validators->>Validators: gl.nondet.exec_prompt(Evaluate breach & select exact verdict)
+        Validators->>Validators: Equivalence Principle Check (Strict Verdict Equality)
     end
 
     alt Plaintiff Wins (100% damages)
         Court->>Plaintiff: emit_transfer(escrow_amount) [PLAINTIFF_WINS]
-    else Split Settlement
-        Court->>Plaintiff: emit_transfer(p_share)
-        Court->>Defendant: emit_transfer(d_share)
-    else Defendant Wins
+    else Split Equal (50/50 restitution)
+        Court->>Plaintiff: emit_transfer(escrow // 2)
+        Court->>Defendant: emit_transfer(escrow - (escrow // 2))
+    else Defendant Wins (0% damages)
         Court->>Defendant: emit_transfer(escrow_amount) [DEFENDANT_WINS]
     end
 ```
 
 ---
 
-## 🔬 Equivalence Principle Rules (`validator_fn`)
+## 📁 Repository Structure
 
-| Dimension | Rule |
-|---|---|
-| **Verdict Determination** | Must match exact ruling (`PLAINTIFF_WINS`, `DEFENDANT_WINS`, `SPLIT_EQUAL`, `DISMISSED`) |
-| **Damages Allocation** | Continuous percentage (0–100%) must agree within **`±6% tolerance`** |
-| **Evidence Fetching** | Both parties' URLs fetched independently by each validator |
+```
+veritas-court/
+├── contracts/
+│   └── veritas_court.py       # Core Intelligent Contract on GenVM
+├── tests/
+│   └── direct/
+│       └── test_veritas_court.py # Direct in-memory VM test suite
+├── client.ts                  # TypeScript GenLayer client integration bindings
+├── package.json               # genlayer-js & development dependencies
+├── requirements.txt           # Python dependencies (genlayer-test, genvm-linter)
+└── README.md                  # Complete architectural & technical documentation
+```
+
+---
+
+## 💻 GenLayer Client Integration (`client.ts`)
+
+```typescript
+import { getGenLayerClient, fileDispute, submitDefenseEvidence, adjudicateDispute, getDispute } from './client';
+
+const client = getGenLayerClient('0xYourPrivateKey...');
+const contractAddress = '0x34f56c3e861f33D4ECa8eaff3df97FeA092a0761';
+
+// 1. File Dispute (50 GEN escrow + 1 GEN fee)
+const tx1 = await fileDispute(client, contractAddress, '0xDefendantAddress...', 'API SLA breach', 'https://status.example.com/report', 50);
+
+// 2. Defendant Submits Defense Evidence
+const tx2 = await submitDefenseEvidence(client, contractAddress, 0, 'https://status.example.com/counter-evidence');
+
+// 3. Trigger Neural Consensus Adjudication
+const tx3 = await adjudicateDispute(client, contractAddress, 0);
+
+// 4. Query Finalized Verdict
+const dispute = await getDispute(client, contractAddress, 0);
+console.log(`Verdict: ${dispute.verdict}, Damages %: ${dispute.damages_pct_to_plaintiff}%, Status: ${dispute.status}`);
+```
 
 ---
 
@@ -80,7 +126,7 @@ pytest tests/direct/ -v
    - Defendant submits counter-evidence.
    - Validators reach consensus on `PLAINTIFF_WINS` (100% damages) and release 50 GEN to plaintiff.
 2. `test_split_equal_ruling`:
-   - Mutual fault contract ambiguity results in `SPLIT_EQUAL` 50/50 restitution.
+   - Mutual fault contract ambiguity results in `SPLIT_EQUAL` exact 50/50 restitution.
 3. `test_insufficient_fee_revert`:
    - Reverts claims deposited without required arbitration fee.
 

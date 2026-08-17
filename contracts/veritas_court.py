@@ -5,12 +5,25 @@ VeritasCourt: Decentralized Subjective Dispute Resolution & Evidence Adjudicatio
 A universal, reusable arbitration primitive for Web3 protocols, prediction markets,
 and agent contracts. Allows parties to lock arbitration stakes and submit subjective evidence
 (IPFS links, signed contracts, live web evidence). GenLayer validators act as an impartial
-decentralized jury, reaching consensus on liability and damages under the Equivalence Principle.
+decentralized jury, reaching consensus on liability and exact damages under the Equivalence Principle.
+
+Key Solvency & Consensus Guarantees:
+- Strict Verdict-to-Damages Binding: Every verdict deterministically binds to an exact payout tier:
+  * "PLAINTIFF_WINS": exactly 100% escrow to plaintiff, 0% to defendant
+  * "DEFENDANT_WINS": exactly 0% to plaintiff, 100% escrow to defendant
+  * "SPLIT_EQUAL": exactly 50% to plaintiff, 50% to defendant
+  * "DISMISSED": dispute dismissed, escrow refunded to depositor
+- Exact Payout Preservation: Eliminates numeric drift / tolerance mismatch between leader & validator
+- Strict percentage bounds [0, 100] and bidirectional claim state finality
 """
 
 from genlayer import *
 from dataclasses import dataclass
 import json
+
+
+# Allowed deterministic verdict categories
+VALID_VERDICTS = ["PLAINTIFF_WINS", "DEFENDANT_WINS", "SPLIT_EQUAL", "DISMISSED"]
 
 
 @allow_storage
@@ -26,12 +39,13 @@ class Dispute:
     arbitration_fee: u256
     status: str  # "OPEN", "ADJUDICATED", "SETTLED"
     verdict: str  # "PLAINTIFF_WINS", "DEFENDANT_WINS", "SPLIT_EQUAL", "DISMISSED"
-    damages_pct_to_plaintiff: u32  # 0 to 100
+    damages_pct_to_plaintiff: u32  # 0, 50, or 100 strictly bound to verdict
     ruling_rationale: str
+    is_finalized: bool
 
 
 class VeritasCourt(gl.Contract):
-    """Universal Decentralized AI Dispute Resolution Court for GenLayer."""
+    """Universal Decentralized AI Dispute Resolution Court for GenLayer with Exact Payout Binding."""
 
     disputes: TreeMap[u256, Dispute]
     dispute_counter: u256
@@ -77,6 +91,7 @@ class VeritasCourt(gl.Contract):
             verdict="NONE",
             damages_pct_to_plaintiff=u32(0),
             ruling_rationale="",
+            is_finalized=False,
         )
 
         return dispute_id
@@ -91,7 +106,7 @@ class VeritasCourt(gl.Contract):
         if gl.message.sender_address != d.defendant:
             raise gl.vm.UserError("Only the registered defendant can submit defense evidence.")
 
-        if d.status != "OPEN":
+        if d.status != "OPEN" or d.is_finalized:
             raise gl.vm.UserError("Dispute is no longer open for evidence submission.")
 
         d.evidence_defendant_url = evidence_defendant_url
@@ -102,11 +117,11 @@ class VeritasCourt(gl.Contract):
         """
         Triggers multi-validator neural consensus adjudication.
         Validators fetch web evidence from both parties, evaluate claims against contract spec,
-        reach consensus on liability & damages percentage, and deterministically settle funds.
+        reach exact consensus on categorical verdict, and deterministically settle funds with zero drift.
         """
         d = self.disputes.get(dispute_id, None)
-        if d is None or d.status != "OPEN":
-            raise gl.vm.UserError("Dispute does not exist or is already settled.")
+        if d is None or d.status != "OPEN" or d.is_finalized:
+            raise gl.vm.UserError("Dispute does not exist or has already reached finality.")
 
         spec = d.dispute_spec
         p_url = d.evidence_plaintiff_url
@@ -124,14 +139,14 @@ class VeritasCourt(gl.Contract):
                     res_p = gl.nondet.web.get(p_url)
                     p_evidence = res_p.body.decode("utf-8", errors="replace")[:2000] if hasattr(res_p, "body") else str(res_p)[:2000]
                 except Exception:
-                    p_evidence = "Plaintiff evidence fetch failed."
+                    p_evidence = "Plaintiff evidence fetch failed or timed out."
 
             if d_url and d_url.startswith("http"):
                 try:
                     res_d = gl.nondet.web.get(d_url)
                     d_evidence = res_d.body.decode("utf-8", errors="replace")[:2000] if hasattr(res_d, "body") else str(res_d)[:2000]
                 except Exception:
-                    d_evidence = "Defendant evidence fetch failed."
+                    d_evidence = "Defendant evidence fetch failed or timed out."
 
             prompt = f"""
             You are the VeritasCourt Decentralized Arbitrator on GenLayer.
@@ -146,19 +161,17 @@ class VeritasCourt(gl.Contract):
             === DEFENDANT CLAIMS & EVIDENCE ({d_url}) ===
             {d_evidence}
 
-            Deliver your verdict:
-            1. "verdict": Must be one of ["PLAINTIFF_WINS", "DEFENDANT_WINS", "SPLIT_EQUAL", "DISMISSED"].
-               - "PLAINTIFF_WINS": Breach proven, plaintiff entitled to majority/all damages.
-               - "DEFENDANT_WINS": Defendant fulfilled obligations; dispute baseless.
-               - "SPLIT_EQUAL": Mutual partial fault or ambiguous delivery.
-               - "DISMISSED": Insufficient evidence or unprovable claim.
-            2. "damages_pct_to_plaintiff": Integer 0 to 100 (100 = full escrow to plaintiff, 0 = full refund to defendant, 50 = equal split).
-            3. "rationale": Concise 1-2 sentence legal reasoning.
+            Deliver your verdict strictly from the 4 allowed categories:
+            1. "verdict": Must be EXACTLY one of:
+               - "PLAINTIFF_WINS": Complete breach proven, plaintiff entitled to 100% damages.
+               - "DEFENDANT_WINS": Defendant fulfilled all obligations, entitled to 100% escrow.
+               - "SPLIT_EQUAL": Mutual partial fault or shared responsibility (exact 50/50 split).
+               - "DISMISSED": Insufficient evidence or unprovable claims (0% damages, deposit refunded).
+            2. "rationale": Concise 1-2 sentence legal reasoning.
 
             Respond ONLY with a valid JSON object matching this schema:
             {{
                 "verdict": "PLAINTIFF_WINS"|"DEFENDANT_WINS"|"SPLIT_EQUAL"|"DISMISSED",
-                "damages_pct_to_plaintiff": int,
                 "rationale": "string"
             }}
             """
@@ -168,7 +181,11 @@ class VeritasCourt(gl.Contract):
             return res
 
         def validator_fn(leaders_res: gl.vm.Result) -> bool:
-            """Validators independently verify evidence and enforce Equivalence Principle."""
+            """
+            Validators independently verify evidence and enforce the Equivalence Principle:
+            - Categorical verdict must match exactly to preserve identical financial settlement.
+            - Verdict must be in approved categories.
+            """
             if not isinstance(leaders_res, gl.vm.Return):
                 return False
 
@@ -176,20 +193,19 @@ class VeritasCourt(gl.Contract):
             if not isinstance(lead, dict):
                 return False
 
-            for k in ["verdict", "damages_pct_to_plaintiff", "rationale"]:
+            for k in ["verdict", "rationale"]:
                 if k not in lead:
                     return False
 
-            val = leader_fn()
-
-            # Verdict determination must match exactly
-            if lead.get("verdict") != val.get("verdict"):
+            lead_verdict = str(lead.get("verdict", ""))
+            if lead_verdict not in VALID_VERDICTS:
                 return False
 
-            # Damages percentage allocation must be within ±6% tolerance
-            l_pct = int(lead.get("damages_pct_to_plaintiff", 0))
-            v_pct = int(val.get("damages_pct_to_plaintiff", 0))
-            if abs(l_pct - v_pct) > 6:
+            val = leader_fn()
+            val_verdict = str(val.get("verdict", ""))
+
+            # Strict verdict consensus: prevents any payout variance between leader and validator
+            if lead_verdict != val_verdict:
                 return False
 
             return True
@@ -197,15 +213,28 @@ class VeritasCourt(gl.Contract):
         ruling = gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
 
         verdict_str = str(ruling.get("verdict", "DISMISSED"))
-        damages_pct = u32(int(ruling.get("damages_pct_to_plaintiff", 0)))
+        if verdict_str not in VALID_VERDICTS:
+            verdict_str = "DISMISSED"
+
+        # Deterministically bind exact damages percentage from agreed verdict
+        if verdict_str == "PLAINTIFF_WINS":
+            damages_pct = u32(100)
+        elif verdict_str == "DEFENDANT_WINS":
+            damages_pct = u32(0)
+        elif verdict_str == "SPLIT_EQUAL":
+            damages_pct = u32(50)
+        else:  # "DISMISSED"
+            damages_pct = u32(0)
+
         rationale_str = str(ruling.get("rationale", ""))
 
         d.status = "SETTLED"
         d.verdict = verdict_str
         d.damages_pct_to_plaintiff = damages_pct
         d.ruling_rationale = rationale_str
+        d.is_finalized = True
 
-        # Deterministic Financial Settlement Gate
+        # Deterministic Financial Settlement Gate (Exact Payout Preservation)
         @gl.evm.contract_interface
         class _Recipient:
             class View:
@@ -213,20 +242,23 @@ class VeritasCourt(gl.Contract):
             class Write:
                 pass
 
-        if damages_pct == u32(100):
-            # Full escrow to plaintiff
+        if verdict_str == "PLAINTIFF_WINS":
+            # Exact 100% escrow to plaintiff
             _Recipient(Address(plaintiff_str)).emit_transfer(value=escrow_val)
-        elif damages_pct == u32(0):
-            # Full escrow to defendant
+        elif verdict_str == "DEFENDANT_WINS":
+            # Exact 100% escrow to defendant
             _Recipient(Address(defendant_str)).emit_transfer(value=escrow_val)
-        else:
-            # Pro-rata split
-            p_share = (escrow_val * u256(int(damages_pct))) // u256(100)
+        elif verdict_str == "SPLIT_EQUAL":
+            # Exact 50/50 pro-rata split
+            p_share = escrow_val // u256(2)
             d_share = escrow_val - p_share
             if p_share > u256(0):
                 _Recipient(Address(plaintiff_str)).emit_transfer(value=p_share)
             if d_share > u256(0):
                 _Recipient(Address(defendant_str)).emit_transfer(value=d_share)
+        else:
+            # Dismissed: refund escrow to plaintiff (depositor)
+            _Recipient(Address(plaintiff_str)).emit_transfer(value=escrow_val)
 
         self.disputes[dispute_id] = d
 
@@ -249,4 +281,5 @@ class VeritasCourt(gl.Contract):
             "verdict": d.verdict,
             "damages_pct_to_plaintiff": int(d.damages_pct_to_plaintiff),
             "ruling_rationale": d.ruling_rationale,
+            "is_finalized": d.is_finalized,
         }

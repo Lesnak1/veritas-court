@@ -12,7 +12,7 @@ def test_veritas_court_full_ruling_and_settlement(
     2. Bob submits counter-evidence.
     3. GenLayer validators fetch live evidence from both URLs, analyze contract breach claims,
        reach consensus on PLAINTIFF_WINS (100% damages, 0% to defendant),
-       and deterministically transfer 50 GEN escrow to Alice.
+       and deterministically transfer 50 GEN escrow to Alice with exact payout preservation.
     """
     contract = direct_deploy("contracts/veritas_court.py")
 
@@ -34,6 +34,7 @@ def test_veritas_court_full_ruling_and_settlement(
     assert d_init["escrow_amount"] == str(50 * 10**18)
     assert d_init["arbitration_fee"] == str(1 * 10**18)
     assert d_init["status"] == "OPEN"
+    assert d_init["is_finalized"] is False
 
     # Step 2: Bob submits counter-evidence
     direct_vm.sender = direct_bob
@@ -70,7 +71,6 @@ def test_veritas_court_full_ruling_and_settlement(
         r".*VeritasCourt Decentralized Arbitrator.*",
         json.dumps({
             "verdict": "PLAINTIFF_WINS",
-            "damages_pct_to_plaintiff": 100,
             "rationale": "Clear objective breach of SLA uptime terms (87.4% vs required 99.9%). Upstream dependency failure does not excuse contractual guarantee.",
         }),
     )
@@ -84,13 +84,14 @@ def test_veritas_court_full_ruling_and_settlement(
     assert d_after["status"] == "SETTLED"
     assert d_after["verdict"] == "PLAINTIFF_WINS"
     assert d_after["damages_pct_to_plaintiff"] == 100
+    assert d_after["is_finalized"] is True
     assert "Clear objective breach of SLA" in d_after["ruling_rationale"]
 
 
 def test_split_equal_ruling(
     direct_vm, direct_deploy, direct_alice, direct_bob
 ):
-    """Test mutual fault resulting in 50/50 split settlement."""
+    """Test mutual fault resulting in exact 50/50 split settlement."""
     contract = direct_deploy("contracts/veritas_court.py")
 
     direct_vm.sender = direct_alice
@@ -106,7 +107,6 @@ def test_split_equal_ruling(
         r".*",
         json.dumps({
             "verdict": "SPLIT_EQUAL",
-            "damages_pct_to_plaintiff": 50,
             "rationale": "Both parties contributed to ambiguity in specifications. 50/50 restitution ordered.",
         }),
     )
@@ -116,6 +116,7 @@ def test_split_equal_ruling(
     assert d["status"] == "SETTLED"
     assert d["verdict"] == "SPLIT_EQUAL"
     assert d["damages_pct_to_plaintiff"] == 50
+    assert d["is_finalized"] is True
 
 
 def test_insufficient_fee_revert(direct_vm, direct_deploy, direct_alice, direct_bob):
