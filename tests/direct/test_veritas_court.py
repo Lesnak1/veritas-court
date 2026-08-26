@@ -11,7 +11,7 @@ def test_veritas_court_full_ruling_and_settlement(
        Alice deposits 51 GEN (50 GEN disputed escrow + 1 GEN arbitration fee).
     2. Bob submits counter-evidence.
     3. GenLayer validators fetch live evidence from both URLs, analyze contract breach claims,
-       reach consensus on PLAINTIFF_WINS (100% damages, 0% to defendant),
+       reach exact categorical consensus on PLAINTIFF_WINS (100% damages, 0% to defendant),
        and deterministically transfer 50 GEN escrow to Alice with exact payout preservation.
     """
     contract = direct_deploy("contracts/veritas_court.py")
@@ -88,6 +88,39 @@ def test_veritas_court_full_ruling_and_settlement(
     assert "Clear objective breach of SLA" in d_after["ruling_rationale"]
 
 
+def test_defendant_wins_settlement(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    """Test that valid fulfillment results in DEFENDANT_WINS and 100% escrow transfer to defendant."""
+    contract = direct_deploy("contracts/veritas_court.py")
+
+    direct_vm.sender = direct_alice
+    direct_vm.value = 31 * 10**18  # 30 GEN escrow + 1 GEN fee
+    disp_id = contract.file_dispute(
+        str(direct_bob),
+        "Claim of non-delivery of milestone deliverables.",
+        "https://example.com/alice-evidence",
+    )
+
+    direct_vm.mock_web(r".*", {"status": 200, "body": "Full specification deliverable completed on time."})
+    direct_vm.mock_llm(
+        r".*",
+        json.dumps({
+            "verdict": "DEFENDANT_WINS",
+            "rationale": "Defendant fully fulfilled all contractual requirements prior to deadline.",
+        }),
+    )
+
+    direct_vm.sender = direct_alice
+    contract.adjudicate_dispute(disp_id)
+
+    d = contract.get_dispute(disp_id)
+    assert d["status"] == "SETTLED"
+    assert d["verdict"] == "DEFENDANT_WINS"
+    assert d["damages_pct_to_plaintiff"] == 0
+    assert d["is_finalized"] is True
+
+
 def test_split_equal_ruling(
     direct_vm, direct_deploy, direct_alice, direct_bob
 ):
@@ -119,6 +152,37 @@ def test_split_equal_ruling(
     assert d["is_finalized"] is True
 
 
+def test_dismissed_dispute_refunds_plaintiff(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    """Test that unsubstantiated claims result in DISMISSED verdict and refund to depositor."""
+    contract = direct_deploy("contracts/veritas_court.py")
+
+    direct_vm.sender = direct_alice
+    direct_vm.value = 11 * 10**18  # 10 GEN escrow + 1 GEN fee
+    disp_id = contract.file_dispute(
+        str(direct_bob),
+        "Unsubstantiated breach claim.",
+        "https://example.com/empty-claim",
+    )
+
+    direct_vm.mock_web(r".*", {"status": 404, "body": "Not found"})
+    direct_vm.mock_llm(
+        r".*",
+        json.dumps({
+            "verdict": "DISMISSED",
+            "rationale": "No evidentiary proof provided. Dispute dismissed without damages.",
+        }),
+    )
+
+    contract.adjudicate_dispute(disp_id)
+    d = contract.get_dispute(disp_id)
+    assert d["status"] == "SETTLED"
+    assert d["verdict"] == "DISMISSED"
+    assert d["damages_pct_to_plaintiff"] == 0
+    assert d["is_finalized"] is True
+
+
 def test_insufficient_fee_revert(direct_vm, direct_deploy, direct_alice, direct_bob):
     """Test that filing without minimum arbitration fee reverts immediately."""
     contract = direct_deploy("contracts/veritas_court.py")
@@ -130,5 +194,20 @@ def test_insufficient_fee_revert(direct_vm, direct_deploy, direct_alice, direct_
         contract.file_dispute(
             str(direct_bob),
             "Test dispute",
+            "https://evidence.com",
+        )
+
+
+def test_self_dispute_revert(direct_vm, direct_deploy, direct_alice):
+    """Test that filing a dispute against oneself reverts immediately."""
+    contract = direct_deploy("contracts/veritas_court.py")
+
+    direct_vm.sender = direct_alice
+    direct_vm.value = 10 * 10**18
+
+    with direct_vm.expect_revert("Cannot file a dispute against yourself."):
+        contract.file_dispute(
+            str(direct_alice),
+            "Self dispute",
             "https://evidence.com",
         )

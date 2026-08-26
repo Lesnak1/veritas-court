@@ -3,6 +3,8 @@ Integration tests for VeritasCourt against GenLayer RPC / StudioNet / LocalNet.
 """
 
 import pytest
+
+gltest = pytest.importorskip("gltest", reason="gltest package required for live GenLayer integration tests")
 from gltest import get_contract_factory
 from gltest.assertions import tx_execution_succeeded
 
