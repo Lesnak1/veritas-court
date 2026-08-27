@@ -55,9 +55,16 @@ class MockDirectVM:
     def exec_prompt(self, prompt: str, response_format="json"):
         for pat, resp in reversed(self.llm_mocks):
             if pat.search(prompt):
+                if callable(resp):
+                    val = resp(prompt)
+                elif isinstance(resp, list):
+                    val = resp.pop(0) if resp else "{}"
+                else:
+                    val = resp
+
                 if response_format == "json":
-                    return json.loads(resp) if isinstance(resp, str) else resp
-                return resp
+                    return json.loads(val) if isinstance(val, str) else val
+                return val
         raise RuntimeError(f"No mock_llm matched Prompt: {prompt[:100]}...")
 
     def expect_revert(self, expected_msg=""):

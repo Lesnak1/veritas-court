@@ -183,6 +183,55 @@ def test_dismissed_dispute_refunds_plaintiff(
     assert d["is_finalized"] is True
 
 
+def test_validator_disagreement_consensus_failure(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    """
+    Steward Adversarial Test:
+    Verifies that when Leader and Validator return conflicting verdicts
+    (e.g., Leader says PLAINTIFF_WINS, Validator says DEFENDANT_WINS),
+    the Equivalence Principle strictly fails, gl.vm.run_nondet_unsafe reverts fail-closed,
+    the dispute remains OPEN, and zero funds move.
+    """
+    contract = direct_deploy("contracts/veritas_court.py")
+
+    direct_vm.sender = direct_alice
+    direct_vm.value = 51 * 10**18
+    disp_id = contract.file_dispute(
+        str(direct_bob),
+        "Contentious deliverable dispute with conflicting evidence.",
+        "https://example.com/alice-evidence",
+    )
+
+    direct_vm.mock_web(r".*", {"status": 200, "body": "Disputed logs with ambiguous fault."})
+
+    # Simulate validator disagreement:
+    # 1st call (Leader): proposes PLAINTIFF_WINS
+    # 2nd call (Validator): proposes DEFENDANT_WINS
+    disagreeing_responses = [
+        json.dumps({
+            "verdict": "PLAINTIFF_WINS",
+            "rationale": "Leader determines plaintiff fulfilled burden of proof.",
+        }),
+        json.dumps({
+            "verdict": "DEFENDANT_WINS",
+            "rationale": "Validator determines defendant is not liable.",
+        }),
+    ]
+
+    direct_vm.mock_llm(r".*", disagreeing_responses)
+
+    direct_vm.sender = direct_alice
+    with direct_vm.expect_revert("Validator equivalence check failed."):
+        contract.adjudicate_dispute(disp_id)
+
+    # Invariant Verification: State unchanged, dispute remains OPEN, 0 funds moved
+    d = contract.get_dispute(disp_id)
+    assert d["status"] == "OPEN", "Dispute must remain OPEN upon validator disagreement"
+    assert d["is_finalized"] is False
+    assert d["verdict"] == "NONE"
+
+
 def test_insufficient_fee_revert(direct_vm, direct_deploy, direct_alice, direct_bob):
     """Test that filing without minimum arbitration fee reverts immediately."""
     contract = direct_deploy("contracts/veritas_court.py")

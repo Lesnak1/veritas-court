@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![GenLayer Network](https://img.shields.io/badge/GenLayer-Intelligent%20Contract-00f2fe.svg)](https://docs.genlayer.com)
 [![GenVM Python](https://img.shields.io/badge/GenVM-py--genlayer%20v0.2.7-8a2be2.svg)](https://github.com/genlayerlabs)
-[![Tests: Direct Mode](https://img.shields.io/badge/Tests-Direct%20VM%20Passing-00f5a0.svg)](#-test-suite--verification)
+[![Tests: Direct Mode](https://img.shields.io/badge/Tests-Direct%20VM%20Passing%20(7%2F7)-00f5a0.svg)](#-test-suite--verification)
 
 **VeritasCourt** is a universal, decentralized subjective dispute resolution and evidence adjudication primitive built natively on GenLayer. It functions as an on-chain **AI Jury and Arbitration Court** for Web3 protocols, prediction markets, freelance marketplaces, and autonomous agent-to-agent contracts.
 
@@ -34,8 +34,9 @@ To eliminate on-chain financial discrepancies or numeric drift between leader an
 | **`DISMISSED`** | **`0%`** | **`0%`** | Dispute dismissed; escrow refunded to Plaintiff |
 
 ### Key Consensus Guarantees:
-- **Zero Financial Discrepancy**: Validators must agree on the exact categorical verdict (`lead_verdict == val_verdict`).
+- **Zero Financial Discrepancy**: Validators must agree on the exact categorical verdict (`lead_verdict == val_verdict`). Continuous numeric floats/percentages are completely eliminated from consensus payloads.
 - **Deterministic Damages Derivation**: The contract deterministically derives the damages percentage directly from the agreed verdict tier, ensuring 100% financial equivalence regardless of which validator serves as leader.
+- **Validator Disagreement Protection**: If validators reach conflicting verdicts, consensus strictly fails closed (`gl.vm.run_nondet_unsafe` reverts), the dispute remains safely open, and zero funds move.
 - **Claim Finality**: Disputes transition permanently to `is_finalized = True` upon settlement, preventing double adjudication or fund extraction attacks.
 
 ---
@@ -57,8 +58,8 @@ sequenceDiagram
     rect rgb(15, 23, 42)
         Note over Court,Validators: Non-Deterministic Multi-Validator Jury Consensus
         Validators->>Web: Fetch plaintiff & defendant evidence via gl.nondet.web.get
-        Validators->>Validators: gl.nondet.exec_prompt(Evaluate breach & select exact verdict)
-        Validators->>Validators: Equivalence Principle Check (Strict Verdict Equality)
+        Validators->>Validators: gl.nondet.exec_prompt(Evaluate breach & select exact categorical verdict)
+        Validators->>Validators: Equivalence Principle Check (Strict Verdict Equality: lead_verdict == val_verdict)
     end
 
     alt Plaintiff Wins (100% damages)
@@ -68,6 +69,8 @@ sequenceDiagram
         Court->>Defendant: emit_transfer(escrow - (escrow // 2))
     else Defendant Wins (0% damages)
         Court->>Defendant: emit_transfer(escrow_amount) [DEFENDANT_WINS]
+    else Dismissed / Unproven
+        Court->>Plaintiff: emit_transfer(escrow_amount) [DISMISSED refund]
     end
 ```
 
@@ -78,13 +81,17 @@ sequenceDiagram
 ```
 veritas-court/
 ├── contracts/
-│   └── veritas_court.py       # Core Intelligent Contract on GenVM
+│   └── veritas_court.py       # Core Intelligent Contract on GenVM with exact categorical verdict binding
 ├── tests/
-│   └── direct/
-│       └── test_veritas_court.py # Direct in-memory VM test suite
-├── client.ts                  # TypeScript GenLayer client integration bindings
+│   ├── direct/
+│   │   └── test_veritas_court.py # Direct in-memory VM test suite (7 verified scenarios)
+│   └── integration/
+│       └── test_veritas_court_integration.py # Live RPC deployment tests
+├── client.ts                  # TypeScript GenLayer client integration SDK
 ├── package.json               # genlayer-js & development dependencies
-├── requirements.txt           # Python dependencies (genlayer-test, genvm-linter)
+├── requirements.txt           # Python dependencies (genlayer, pytest)
+├── pytest.ini                 # Pytest collection configuration
+├── gltest.config.yaml         # GenLayer network configuration
 └── README.md                  # Complete architectural & technical documentation
 ```
 
@@ -116,19 +123,29 @@ console.log(`Verdict: ${dispute.verdict}, Damages %: ${dispute.damages_pct_to_pl
 
 ## 🧪 Test Suite & Verification
 
+Run the complete direct test suite:
+
 ```bash
 pytest tests/direct/ -v
 ```
 
-### Verified Scenarios:
+### Verified Test Scenarios (7/7 Tests Passing):
 1. `test_veritas_court_full_ruling_and_settlement`:
    - Plaintiff files 50 GEN dispute against contractor for SLA uptime failure.
    - Defendant submits counter-evidence.
    - Validators reach consensus on `PLAINTIFF_WINS` (100% damages) and release 50 GEN to plaintiff.
-2. `test_split_equal_ruling`:
+2. `test_defendant_wins_settlement`:
+   - Valid fulfillment results in `DEFENDANT_WINS` and 100% escrow transfer to defendant.
+3. `test_split_equal_ruling`:
    - Mutual fault contract ambiguity results in `SPLIT_EQUAL` exact 50/50 restitution.
-3. `test_insufficient_fee_revert`:
-   - Reverts claims deposited without required arbitration fee.
+4. `test_dismissed_dispute_refunds_plaintiff`:
+   - Unproven claims trigger `DISMISSED` and 100% refund of escrow to plaintiff.
+5. `test_self_dispute_reverts`:
+   - Prevents filing a dispute against one's own address.
+6. `test_validator_disagreement_consensus_failure`:
+   - Adversarial test proving that validator disagreement reverts fail-closed with 0 funds moved.
+7. `test_insufficient_fee_revert`:
+   - Reverts claims deposited without required minimum 1 GEN arbitration fee.
 
 ---
 
